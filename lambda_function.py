@@ -1,29 +1,29 @@
 import json
 import boto3 
 import re 
-import os 
-from google.cloud import vision
 
 def lambda_handler(event, context):
-    bucket = event['records'][0]['s3']['bucket']['name']
-    key = event['records'][0]['s3']['object']['key']
+    bucket = event['Records'][0]['s3']['bucket']['name']
+    key = event['Records'][0]['s3']['object']['key']
+    
+    rekognition = boto3.client('rekognition')
+    
+    response = rekognition.detect_text(
+        Image={
+            'S3Object': {
+                'Bucket': bucket,
+                'Name': key
+            }
 
-    download_path = '/tmp/receipt.png'
-    s3_client = boto3.client('s3')
-    s3_client.download_file(bucket, key, download_path)
-
-    api_key = os.environ.get('GOOGLE_VISION_API_KEY')
-
-    with open(download_path, 'rb') as image_file:
-        image_bytes = image_file.read
-
-    client = vision.ImageAnnotatorClient(
-        client_options={"api_key": api_key}
+        }
     )
+       
 
-    image = vision.Image(content=image_bytes)
-    response = client.text_detection(image=image)
-    text= response.text_annotations[0].description if response.text_annotations else ""
+    text = ''
+    for item in response['TextDetections']:
+        if item ['Type'] == 'LINE':
+            text+= item['DetectedText'] + '\n'
+
 
     text = text.replace(' ', '').replace('\n', '')
 
@@ -36,13 +36,34 @@ def lambda_handler(event, context):
     tracking_numbers.extend(re.findall(dpd, text))
     tracking_numbers.extend(re.findall(evri, text))
 
-    return{
+    print(f"Found tracking numbers: {tracking_numbers}")
+
+
+    dynamodb = boto3.resource('dynamodb')
+    table = dynamodb.Table('ebay-sales')
+    
+    matched_sales = []
+    for tracking in tracking_numbers:
+        response = table.scan(
+            FilterExpression='tracking_number = :tracking',
+            ExpressionAttributeValues={':tracking': tracking}
+        )
+
+        if response['Items']:
+            item = response['Items'][0]
+
+            if 'sale_price' in item:
+                item['sale_price'] = float(item['sale_price'])
+            matched_sales.append(item)
+         
+    
+    print(f"Matched sales: {matched_sales}")
+
+    return {
         'statusCode': 200,
         'body': json.dumps({
             'filename': key,
-            'tracking_numbers': tracking_numbers
-    
+            'tracking_numbers': tracking_numbers,
+            'matched_sales': matched_sales
         })
     }
-
-
